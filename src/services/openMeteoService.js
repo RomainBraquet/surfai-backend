@@ -72,7 +72,7 @@ const HOURLY_TTL = 3 * 60 * 60 * 1000;
 function cell(v) { return (Math.round(Number(v) / 0.25) * 0.25).toFixed(2); }
 
 async function getHourly(lat, lng, days = 6) {
-    const la = cell(lat), lo = cell(lng), n = Math.min(8, Math.max(1, days + 1));
+    const la = cell(lat), lo = cell(lng), n = Math.min(10, Math.max(1, days + 1));
     const key = `${la}_${lo}_${n}`;
     const hit = hourlyCache.get(key);
     if (hit && Date.now() - hit.at < HOURLY_TTL) return hit.data;

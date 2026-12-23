@@ -162,10 +162,12 @@ function pointsFromOpenMeteo(om) {
   }));
 }
 
-async function buildContext(spot, userData, days = 5) {
+// sansStormglass : prévisions Open-Meteo seules, pour ne pas entamer le quota du jour (mode voyage)
+async function buildContext(spot, userData, days = 5, { sansStormglass = false } = {}) {
   const openMeteo = require('./openMeteoService');
   const [sgResult, om] = await Promise.all([
-    stormglassService.getForecast(spot.lat, spot.lng, days).then(data => ({ data })).catch(error => ({ error })),
+    sansStormglass ? Promise.resolve({ error: new Error('Prévisions indisponibles') })
+      : stormglassService.getForecast(spot.lat, spot.lng, days).then(data => ({ data })).catch(error => ({ error })),
     openMeteo.getHourly(spot.lat, spot.lng, days).catch(() => null),
   ]);
   if (sgResult.error && !om) throw sgResult.error;
@@ -174,7 +176,7 @@ async function buildContext(spot, userData, days = 5) {
   if (sgResult.data) {
     forecast = sgResult.data.forecast.map(p => mergePoint(p, om ? om.get(p.timestamp) : null));
   } else {
-    console.warn('⚠️ Stormglass indisponible, prévisions Open-Meteo seules :', sgResult.error.message);
+    if (!sansStormglass) console.warn('⚠️ Stormglass indisponible, prévisions Open-Meteo seules :', sgResult.error.message);
     forecast = pointsFromOpenMeteo(om);
   }
   // Marées : pleines et basses mers (Stormglass, sinon la courbe d'Open-Meteo), puis niveau et phase pour chaque heure
@@ -189,11 +191,11 @@ async function buildContext(spot, userData, days = 5) {
   return { spot, forecast, ...userData, collectedAt: new Date().toISOString(), degraded: !sgResult.data };
 }
 
-async function collectContext(spotId, userId, days = 5) {
+async function collectContext(spotId, userId, days = 5, options = {}) {
   console.log(`📡 Collecte contexte: spot=${spotId} user=${userId} days=${days}`);
   const [spot, userData] = await Promise.all([db.getSpotById(spotId), collectUserData(userId)]);
   if (!spot) throw new Error(`Spot ${spotId} introuvable`);
-  return buildContext(spot, userData, days);
+  return buildContext(spot, userData, days, options);
 }
 
 module.exports = { collectContext, collectUserData, buildContext, tideAt, normalizeSession, mergePoint, agreement, countsForLearning, tideExtremesFromSeaLevel };

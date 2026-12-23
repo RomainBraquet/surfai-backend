@@ -540,6 +540,51 @@ router.get('/predictions/best-windows', async (req, res) => {
   }
 });
 
+// GET /api/v1/predictions/trip?userId=X&lat=..&lng=..&days=9[&radius=30]
+// Mode voyage : les spots les plus proches d'une destination, tous rendus, même sans bon créneau.
+// Open-Meteo seul : préparer un voyage ne consomme pas le quota Stormglass des spots habituels.
+const TRIP_MAX_SPOTS = 12;
+router.get('/predictions/trip', async (req, res) => {
+  try {
+    const db = require('../services/supabaseService');
+    const { collectUserData, buildContext } = require('../services/collector');
+    const { getBestWindows } = require('../services/recommender');
+    const { cellKey } = require('../services/stormglassService');
+
+    const { userId } = req.query;
+    const lat = parseFloat(req.query.lat), lng = parseFloat(req.query.lng);
+    if (!userId) return res.status(400).json({ success: false, error: 'userId requis' });
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return res.status(400).json({ success: false, error: 'lat et lng requis' });
+    const days = Math.min(9, Math.max(1, parseInt(req.query.days) || 9));
+    const radius = Math.min(100, Math.max(5, parseFloat(req.query.radius) || DISCOVERY_RADIUS_KM));
+
+    const padLat = radius / 111, padLng = radius / (111 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+    const [{ data: rows, error }, userData] = await Promise.all([
+      db.supabase.from('spots')
+        .select('id, name, city, lat, lng, ideal_wind, ideal_swell, ideal_tide, shom_port_code')
+        .gte('lat', lat - padLat).lte('lat', lat + padLat).gte('lng', lng - padLng).lte('lng', lng + padLng).limit(500),
+      collectUserData(userId),
+    ]);
+    if (error) throw new Error(error.message);
+    const spots = (rows || [])
+      .map(s => ({ ...s, _dist: haversineKm(lat, lng, Number(s.lat), Number(s.lng)) }))
+      .filter(s => s._dist <= radius).sort((a, b) => a._dist - b._dist).slice(0, TRIP_MAX_SPOTS);
+
+    const analyze = spot => buildContext(spot, userData, days, { sansStormglass: true })
+      .then(ctx => ({ ...getBestWindows(ctx, days * 2), distanceKm: Math.round(spot._dist * 10) / 10 }))
+      .catch(err => ({ spot: { id: spot.id, name: spot.name, city: spot.city, lat: spot.lat, lng: spot.lng }, error: err.message, windows: [], hourlyScores: [] }));
+    // Un spot par maille d'abord : les autres profitent ensuite de la prévision déjà chargée
+    const seen = new Set(), first = [], rest = [];
+    spots.forEach(s => { const k = cellKey(s.lat, s.lng); (seen.has(k) ? rest : first).push(s); seen.add(k); });
+    const results = [...await Promise.all(first.map(analyze)), ...await Promise.all(rest.map(analyze))]
+      .sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
+    res.json({ success: true, days, radiusKm: radius, results });
+  } catch (error) {
+    console.error('Erreur predictions/trip:', error.message);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // GET /api/v1/predictions/spot/:spotId?userId=X&days=5
 // Prévisions détaillées pour un spot spécifique
 router.get('/predictions/spot/:spotId', async (req, res) => {
@@ -552,7 +597,7 @@ router.get('/predictions/spot/:spotId', async (req, res) => {
     const days = parseInt(req.query.days) || 5;
     if (!userId) return res.status(400).json({ success: false, error: 'userId requis' });
 
-    const ctx = await collectContext(spotId, userId, days);
+    const ctx = await collectContext(spotId, userId, days, { sansStormglass: req.query.leger === '1' });
     const result = getBestWindows(ctx, 10);
 
     res.json({ success: true, ...result });
